@@ -30,24 +30,10 @@ Tài liệu này tổng hợp toàn bộ kiến trúc và quy trình biến **De
      `['accounts:read', 'accounts:manage', 'chat:read', 'chat:send', 'contacts:read', 'webhooks:manage']`.
 3. **Allow Private Webhooks trong Docker (`src/services/api/settings.ts`):**
    - Hỗ trợ `DEPLAO_ALLOW_PRIVATE_URLS=1` để `netGuard` không chặn webhook trỏ tới địa chỉ nội bộ Docker (ví dụ `http://api:8080/...`).
-4. **Native Multi-Channel Login & Session Management qua API v1 (`src/services/api/routes/accounts.ts`, `EventBroadcaster.ts`, `ZaloLoginHelper.ts`):**
-   - **Zalo QR:**
-     - `POST /api/v1/accounts/zalo/qr` → khởi tạo phiên QR, trả về `{ data: { temp_id } }`.
-     - `GET /api/v1/accounts/zalo/qr/:tempId` → trả về `{ data: { temp_id, status, qr_data_url, message, account_id, account_name } }`.
-     - `POST /api/v1/accounts/zalo/qr/:tempId/abort` → hủy phiên QR khi người dùng đóng modal.
-   - **Facebook Messenger:**
-     - `POST /api/v1/accounts/facebook/login` (`{ username, password, two_fa_secret? }`) → đăng nhập tài khoản Facebook Messenger.
-   - **Telegram User & Bot:**
-     - `POST /api/v1/accounts/telegram/send-code` (`{ phone_number }`) → gửi OTP.
-     - `POST /api/v1/accounts/telegram/sign-in` (`{ phone_number, code, phone_code_hash }`) → xác nhận OTP.
-     - `POST /api/v1/accounts/telegram/sign-in-2fa` (`{ password }`) → xác nhận 2FA (nếu có).
-     - `POST /api/v1/accounts/telegram/bot` (`{ bot_token }`) → kết nối Telegram Bot.
-   - **Xóa session & Healthcheck:**
-     - `DELETE /api/v1/accounts/:accountId` → xóa tài khoản và phiên đăng nhập khỏi engine.
-     - `GET /api/v1/health` → kiểm tra trạng thái engine (public, dùng cho Docker `HEALTHCHECK`).
-5. **Chế độ Headless thuần túy (`electron/main.ts` & `docker-compose.headless.yml`):**
-   - Khi bật `DEPLAO_CHANNELS_ONLY=1`, engine bỏ qua toàn bộ các module desktop/doanh nghiệp không cần thiết (CRM, ERP, Workflow, AI Assistant, Employee, Relay, LockScreen, Library, Cloudflare, Plugin).
-   - Có sẵn [docker-compose.headless.yml](./docker-compose.headless.yml) để chạy độc lập chỉ với 1 lệnh: `docker compose -f docker-compose.headless.yml up -d --build`.
+4. **Native Zalo QR Login qua API v1 (`src/services/api/routes/accounts.ts`, `EventBroadcaster.ts`, `ZaloLoginHelper.ts`):**
+   - `POST /api/v1/accounts/zalo/qr` → khởi tạo phiên QR, trả về `{ data: { temp_id } }`.
+   - `GET /api/v1/accounts/zalo/qr/:tempId` → trả về `{ data: { temp_id, status, qr_data_url, message, account_id, account_name } }`.
+   - `POST /api/v1/accounts/zalo/qr/:tempId/abort` → hủy phiên QR khi người dùng đóng modal.
 
 ---
 

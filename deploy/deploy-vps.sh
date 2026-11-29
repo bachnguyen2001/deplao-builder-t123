@@ -36,6 +36,8 @@ printf '%s\n' "$CURRENT" > "$BACKUP_DIR/$STAMP.commit"
 
 # Secrets, profile, SQLite and media stay outside Git and are never overwritten.
 git reset --hard "$TARGET"
+# Bridge Facebook (Go) cần submodule meta đúng commit đã ghim; thiếu thì Dockerfile dừng ở tầng fbbridge.
+git submodule update --init src/bridge-e2ee/meta
 
 COMMIT="$(git rev-parse HEAD)"
 TAG="$(build_image "$COMMIT")"

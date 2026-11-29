@@ -63,14 +63,62 @@ export function applyQrUpdate(sessions: Map<string, QrSessionState>, data: any, 
     return status;
 }
 
-/** Named so EventBroadcaster.onBeforeSend dedupes it (same reference) and rehooking is idempotent. */
-function onQrUpdate(data: any): void {
-    if (applyQrUpdate(qrSessions, data, Date.now()) !== 'success') return;
+function refreshAccounts(): void {
     try {
         // Lazy require: ApiPlatform imports the routes, so a top-level import would be circular.
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         require('../ApiPlatform').default.getInstance().invalidateAccounts();
     } catch { /* the account list refreshes on its own after 3 s */ }
+}
+
+type WizardIpc = {
+    success?: boolean; sessionId?: string; step?: any; waiting?: boolean; expired?: boolean;
+    cancelled?: boolean; error?: string; facebookId?: string; name?: string;
+};
+
+/** Bridge login steps wait up to 120 s (FacebookE2EEBridge); the default IPC timeout is 30 s. */
+const WIZARD_IPC_TIMEOUT_MS = 125_000;
+
+function wizardIpc(ctx: any, channel: string, payload: Record<string, unknown>): Promise<WizardIpc> {
+    return ctx.ipcLong ? ctx.ipcLong(channel, WIZARD_IPC_TIMEOUT_MS, payload) : ctx.ipc(channel, payload);
+}
+
+/**
+ * Facebook login wizard IPC result → REST answer. Never returns the account row, cookies or session data.
+ * state: step (next step) | done (account created) | error (step rejected, session alive) | expired | error_final.
+ */
+export async function wizardAnswer(ctx: any, res: WizardIpc, sessionId: string): Promise<Record<string, unknown>> {
+    if (res?.success && res.facebookId) {
+        refreshAccounts();
+        return { state: 'done', account_id: String(res.facebookId), name: String(res.name || '') };
+    }
+    if (res?.success && res.step) {
+        const sid = String(res.sessionId || sessionId);
+        if (res.step.type === 'cookies') {
+            // reCAPTCHA runs in a browser window on the engine machine: nobody sees it in headless mode.
+            await Promise.resolve(ctx.ipc('fb:cancelMessengerLiteLogin', { sessionId: sid })).catch(() => {});
+            return {
+                state: 'error_final', code: 'FB_RECAPTCHA_REQUIRED',
+                error: tr('Facebook yêu cầu xác minh reCAPTCHA. Hãy đăng nhập Facebook trên điện thoại hoặc trình duyệt bằng tài khoản này trước, rồi thử lại.'),
+            };
+        }
+        return { state: 'step', session_id: sid, step: res.step, waiting: !!res.waiting };
+    }
+    if (res?.expired || res?.cancelled) {
+        return { state: 'expired', error: String(res.error || tr('Phiên đăng nhập đã hết hạn. Vui lòng bắt đầu lại.')) };
+    }
+    if (!sessionId) {
+        return { state: 'error_final', code: 'FB_LOGIN_START_FAILED', error: String(res?.error || tr('Không thể khởi tạo đăng nhập Facebook.')) };
+    }
+    return { state: 'error', session_id: sessionId, error: String(res?.error || tr('Xác thực Facebook thất bại.')) };
+}
+
+const wizardParams = s.object({ sessionId: s.string().min(1).max(100) });
+
+/** Named so EventBroadcaster.onBeforeSend dedupes it (same reference) and rehooking is idempotent. */
+function onQrUpdate(data: any): void {
+    if (applyQrUpdate(qrSessions, data, Date.now()) !== 'success') return;
+    refreshAccounts();
 }
 
 /**
@@ -325,17 +373,80 @@ export function accountRoutes(): RouteDef[] {
         route({
             method: 'POST', path: '/accounts/telegram/bot', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'telegramConnectBot',
             summary: tr('Kết nối Telegram Bot bằng Bot Token'),
+            description: tr('Kiểm token, lưu bot vào engine và bắt đầu nhận tin. state=conflict: token đang nhận tin ở nơi khác, engine tự thử lại.'),
             body: s.object({ bot_token: s.string().min(10) }),
             handler: async ctx => {
-                const check = await ctx.ipc('telegram:validateBot', ctx.body.bot_token, { timeoutMs: 30_000 });
-                if (!check?.success || !check?.account) {
+                const token = String(ctx.body.bot_token).trim();
+                const check = await ctx.ipc('telegram:validateBot', token);
+                if (!check?.success || !check?.bot?.id) {
                     throw new ApiError(400, 'TELEGRAM_BOT_INVALID', check?.error || tr('Bot Token không hợp lệ'));
                 }
-                const start = await ctx.call('telegram:startBot', check.account, { timeoutMs: 30_000 });
-                if (start && start.success === false) {
-                    throw new ApiError(409, 'TELEGRAM_BOT_CONFLICT', start.error || tr('Không thể khởi động Bot'));
+                const accountId = String(check.bot.id);
+                const username = String(check.bot.username || '');
+                const firstName = String(check.bot.first_name || '');
+                const saved = await ctx.ipc('db:saveAccount', {
+                    zalo_id: accountId, full_name: firstName || 'Telegram Bot', avatar_url: '', phone: '', username,
+                    imei: '', cookies: token, user_agent: '', is_active: 1, created_at: new Date().toISOString(), channel: 'telegram_bot',
+                });
+                if (saved?.success === false) {
+                    throw new ApiError(502, 'TELEGRAM_BOT_START_FAILED', tr('Không lưu được bot'));
                 }
-                return { success: true, account: scrub(check.account) };
+                const start = await ctx.ipc('telegram:startBot', { accountId, botToken: token, botUsername: username, botFirstName: firstName });
+                let state: 'polling' | 'conflict';
+                if (start?.success === true) {
+                    state = 'polling';
+                } else if (start?.state === 'conflict') {
+                    state = 'conflict';
+                } else {
+                    await ctx.ipc('login:removeAccount', { zaloId: accountId, deleteData: true }).catch(() => {});
+                    throw new ApiError(502, 'TELEGRAM_BOT_START_FAILED', start?.error || tr('Không thể khởi động Bot'));
+                }
+                refreshAccounts();
+                return { account_id: accountId, username, first_name: firstName, state };
+            },
+        }),
+        route({
+            method: 'POST', path: '/accounts/facebook/wizard', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'facebookWizardStart',
+            summary: tr('Bắt đầu đăng nhập Facebook (từng bước)'),
+            description: tr('Mở phiên đăng nhập Messenger Lite. Trả bước đầu tiên (nhập email / mật khẩu). Phiên hết hạn sau 10 phút không dùng.'),
+            handler: async ctx => wizardAnswer(ctx, await wizardIpc(ctx, 'fb:startMessengerLiteLogin', {}), ''),
+        }),
+        route({
+            method: 'POST', path: '/accounts/facebook/wizard/:sessionId/submit', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'facebookWizardSubmit',
+            summary: tr('Gửi giá trị cho bước đăng nhập Facebook hiện tại'),
+            description: tr('input: {mã ô: giá trị} theo step.user_input.fields. Giá trị không được ghi log.'),
+            params: wizardParams,
+            body: s.object({ input: s.record(s.string().max(16 * 1024), 8) }),
+            handler: async ctx => {
+                const sessionId = String(ctx.params.sessionId);
+                return wizardAnswer(ctx, await wizardIpc(ctx, 'fb:submitMessengerLiteLogin', { sessionId, input: ctx.body.input }), sessionId);
+            },
+        }),
+        route({
+            method: 'POST', path: '/accounts/facebook/wizard/:sessionId/wait', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'facebookWizardWait',
+            summary: tr('Chờ xác nhận đăng nhập Facebook trên thiết bị khác'),
+            params: wizardParams,
+            handler: async ctx => {
+                const sessionId = String(ctx.params.sessionId);
+                return wizardAnswer(ctx, await wizardIpc(ctx, 'fb:waitMessengerLiteLogin', { sessionId }), sessionId);
+            },
+        }),
+        route({
+            method: 'POST', path: '/accounts/facebook/wizard/:sessionId/back', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'facebookWizardBack',
+            summary: tr('Chọn cách xác minh khác cho đăng nhập Facebook'),
+            params: wizardParams,
+            handler: async ctx => {
+                const sessionId = String(ctx.params.sessionId);
+                return wizardAnswer(ctx, await wizardIpc(ctx, 'fb:backMessengerLiteLogin', { sessionId }), sessionId);
+            },
+        }),
+        route({
+            method: 'POST', path: '/accounts/facebook/wizard/:sessionId/cancel', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'facebookWizardCancel',
+            summary: tr('Huỷ phiên đăng nhập Facebook'),
+            params: wizardParams,
+            handler: async ctx => {
+                await ctx.ipc('fb:cancelMessengerLiteLogin', { sessionId: String(ctx.params.sessionId) });
+                return { state: 'expired', error: '' };
             },
         }),
     ];

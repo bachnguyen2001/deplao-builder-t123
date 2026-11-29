@@ -1,7 +1,25 @@
 # Build context: ./deplao (see docker-compose.yml)
+
+# --- Tầng 1: hai chương trình Go cho Facebook ---------------------------------
+#   fbchat-bridge-e2ee  : đọc / gửi tin Messenger 1:1 đã mã hoá đầu cuối (E2EE)
+#   fbchat-login-bridge : đăng nhập Facebook bằng email / mật khẩu
+# Cần submodule src/bridge-e2ee/meta (git submodule update --init src/bridge-e2ee/meta).
+FROM golang:1.26-bookworm AS fbbridge
+WORKDIR /src
+COPY src/bridge-e2ee/ ./
+ARG FBCHAT_VERSION=2.3.3
+ENV CGO_ENABLED=0
+RUN test -f meta/go.mod || { echo "Thiếu submodule src/bridge-e2ee/meta: chạy git submodule update --init src/bridge-e2ee/meta" >&2; exit 1; }
+RUN go build -trimpath -buildvcs=false -ldflags="-s -w -X main.bridgeVersion=${FBCHAT_VERSION}" -o /out/fbchat-bridge-e2ee . \
+ && cd login \
+ && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.bridgeVersion=${FBCHAT_VERSION}" -o /out/fbchat-login-bridge .
+
+# --- Tầng 2: engine Deplao (như cũ, thêm 1 dòng COPY + 2 biến ENV) -------------
 FROM node:22-bookworm-slim
 
+# ca-certificates: bridge Go đọc chứng chỉ gốc của hệ thống (Node.js có bộ riêng nên trước đây không cần)
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
     xvfb \
     xauth \
     libnss3 \
@@ -30,6 +48,7 @@ RUN npm ci --no-audit --no-fund --ignore-scripts
 
 COPY . .
 RUN node node_modules/electron/install.js && npm run rebuild:native && npm run build:electron && npm run build:web
+COPY --from=fbbridge /out/ /opt/fbchat/
 
 ENV NODE_ENV=production \
     DEPLAO_WEB=1 \
@@ -37,7 +56,9 @@ ENV NODE_ENV=production \
     DEPLAO_WEB_PORT=27800 \
     DEPLAO_WEB_HOST=0.0.0.0 \
     DEPLAO_WEB_SECURE=0 \
-    DBUS_SESSION_BUS_ADDRESS=/dev/null
+    DBUS_SESSION_BUS_ADDRESS=/dev/null \
+    FBCHAT_E2EE_BIN=/opt/fbchat/fbchat-bridge-e2ee \
+    FBCHAT_LOGIN_BIN=/opt/fbchat/fbchat-login-bridge
 
 EXPOSE 27800
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \

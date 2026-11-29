@@ -63,14 +63,18 @@ export function applyQrUpdate(sessions: Map<string, QrSessionState>, data: any, 
     return status;
 }
 
-/** Named so EventBroadcaster.onBeforeSend dedupes it (same reference) and rehooking is idempotent. */
-function onQrUpdate(data: any): void {
-    if (applyQrUpdate(qrSessions, data, Date.now()) !== 'success') return;
+function refreshAccounts(): void {
     try {
         // Lazy require: ApiPlatform imports the routes, so a top-level import would be circular.
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         require('../ApiPlatform').default.getInstance().invalidateAccounts();
     } catch { /* the account list refreshes on its own after 3 s */ }
+}
+
+/** Named so EventBroadcaster.onBeforeSend dedupes it (same reference) and rehooking is idempotent. */
+function onQrUpdate(data: any): void {
+    if (applyQrUpdate(qrSessions, data, Date.now()) !== 'success') return;
+    refreshAccounts();
 }
 
 /**
@@ -325,17 +329,36 @@ export function accountRoutes(): RouteDef[] {
         route({
             method: 'POST', path: '/accounts/telegram/bot', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'telegramConnectBot',
             summary: tr('Kết nối Telegram Bot bằng Bot Token'),
+            description: tr('Kiểm token, lưu bot vào engine và bắt đầu nhận tin. state=conflict: token đang nhận tin ở nơi khác, engine tự thử lại.'),
             body: s.object({ bot_token: s.string().min(10) }),
             handler: async ctx => {
-                const check = await ctx.ipc('telegram:validateBot', ctx.body.bot_token, { timeoutMs: 30_000 });
-                if (!check?.success || !check?.account) {
+                const token = String(ctx.body.bot_token).trim();
+                const check = await ctx.ipc('telegram:validateBot', token);
+                if (!check?.success || !check?.bot?.id) {
                     throw new ApiError(400, 'TELEGRAM_BOT_INVALID', check?.error || tr('Bot Token không hợp lệ'));
                 }
-                const start = await ctx.call('telegram:startBot', check.account, { timeoutMs: 30_000 });
-                if (start && start.success === false) {
-                    throw new ApiError(409, 'TELEGRAM_BOT_CONFLICT', start.error || tr('Không thể khởi động Bot'));
+                const accountId = String(check.bot.id);
+                const username = String(check.bot.username || '');
+                const firstName = String(check.bot.first_name || '');
+                const saved = await ctx.ipc('db:saveAccount', {
+                    zalo_id: accountId, full_name: firstName || 'Telegram Bot', avatar_url: '', phone: '', username,
+                    imei: '', cookies: token, user_agent: '', is_active: 1, created_at: new Date().toISOString(), channel: 'telegram_bot',
+                });
+                if (saved?.success === false) {
+                    throw new ApiError(502, 'TELEGRAM_BOT_START_FAILED', tr('Không lưu được bot'));
                 }
-                return { success: true, account: scrub(check.account) };
+                const start = await ctx.ipc('telegram:startBot', { accountId, botToken: token, botUsername: username, botFirstName: firstName });
+                let state: 'polling' | 'conflict';
+                if (start?.success === true) {
+                    state = 'polling';
+                } else if (start?.state === 'conflict') {
+                    state = 'conflict';
+                } else {
+                    await ctx.ipc('login:removeAccount', { zaloId: accountId, deleteData: true }).catch(() => {});
+                    throw new ApiError(502, 'TELEGRAM_BOT_START_FAILED', start?.error || tr('Không thể khởi động Bot'));
+                }
+                refreshAccounts();
+                return { account_id: accountId, username, first_name: firstName, state };
             },
         }),
     ];

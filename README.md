@@ -26,8 +26,8 @@ trong profile web DEPLAO_CHANNELS_ONLY=1.
 
 ## Cài đặt, cấu hình và chạy
 
-Local và VPS dùng cùng một quy trình. Khác biệt của VPS chỉ nằm ở môi trường
-Electron headless, systemd và proxy/domain.
+Mục này chạy Deplao trên máy bằng `npm`. Trên VPS của P-123, Deplao chạy bằng ảnh Docker headless trong compose của
+P-123 (mục "Dùng với P-123").
 
 Yêu cầu Node.js 22.12+, npm và môi trường chạy được Electron.
 
@@ -72,7 +72,7 @@ Từ bản v2, P-123 tự lo mọi thứ phía Deplao. Đội vận hành **khô
 quản lý.
 
 - **Key**: backend P-123 có `DEPLAO_WEB_PASSWORD` (cùng mật khẩu web của Deplao) và tự xin một key cho từng tòa qua
-  `/api/browser/provision-key`. Cách khác: một key chung đặt ở `DEPLAO_ENGINE_KEY`.
+  `/api/browser/provision-key`. Đây là cách duy nhất (P-123 spec 025 đã bỏ key chung `DEPLAO_ENGINE_KEY`).
 - **Webhook**: P-123 tạo một webhook cho mỗi tòa, chỉ lọc nick của tòa đó. Không tạo webhook tay trỏ vào P-123.
 - **Nick**: ban quản lý tự thêm trên trang BQL của P-123 → Kênh kết nối:
   - Zalo: quét mã QR (`POST /accounts/zalo/qr`);
@@ -128,11 +128,12 @@ Vào giao diện (xem nick, webhook, delivery):
     ssh -L 27800:127.0.0.1:27800 <user>@<vps>
     # rồi mở http://127.0.0.1:27800. Cổng local PHẢI là 27800 vì Deplao kiểm header Host
 
-Chuyển một lần từ systemd: theo P-123 `docs/deploy_deplao_v2_vps.md` giai đoạn B (`sudo systemctl stop deplao-web` →
-`sudo deploy/migrate-from-systemd.sh` → workflow Deploy Deplao engine → đổi kết nối Porter → gỡ domain).
+Chuyển một lần từ systemd: theo P-123 `docs/deploy_deplao_v2_vps.md` (bản 4, cửa sổ W1–W6):
+`sudo systemctl stop deplao-web` → `sudo deploy/migrate-from-systemd.sh` → `DEPLAO_WEB_PASSWORD` vào `.env` của P-123 →
+workflow Deploy Deplao engine → deploy P-123 → `deplao_adopt` gắn nick đang chạy vào tòa.
 
-Chạy Deplao ngoài P-123 (cho dự án khác): dùng `docker-compose.headless.yml` như `HEADLESS_ENGINE_GUIDE.md` §3. Mẫu đó mở cổng
-27800 ra mọi địa chỉ; đừng dùng cho VPS của P-123.
+Chạy Deplao ngoài P-123 (cho dự án khác): dùng `docker-compose.headless.yml` như `HEADLESS_ENGINE_GUIDE.md` §3. Mẫu đó chỉ mở
+cổng ở `127.0.0.1` và bắt buộc đặt `DEPLAO_WEB_PASSWORD`. VPS của P-123 dùng compose của P-123, không dùng mẫu này.
 
 ## Quy trình operator
 
@@ -194,7 +195,7 @@ Web 403: kiểm tra Host proxy và DEPLAO_WEB_ORIGIN.
 API 401/403: kiểm tra key, scope và account.
 Delivery PENDING lâu: kiểm tra account online và service.
 Webhook lỗi: kiểm tra URL, secret và log P-123.
-Service không lên: xem journalctl, Xvfb và native module.
+Container không lên: `docker logs sc19-p123-deplao-1` (VPS của P-123). Chạy `npm` trên máy: xem log, Xvfb và native module.
 
-Backup profile/workspace của user deplao khi bảo trì; dữ liệu gồm phiên đăng nhập,
+Sao lưu thư mục dữ liệu (`/opt/deplao-data` trên VPS của P-123) khi bảo trì; dữ liệu gồm phiên đăng nhập,
 SQLite và media.

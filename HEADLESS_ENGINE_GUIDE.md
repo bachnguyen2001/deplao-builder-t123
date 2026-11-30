@@ -50,11 +50,13 @@ services:
       NODE_ENV: production
       DEPLAO_WEB: 1
       DEPLAO_CHANNELS_ONLY: 1
-      DEPLAO_WEB_PASSWORD: ${DEPLAO_WEB_PASSWORD:-change-me-min-12-chars}
+      DEPLAO_WEB_PASSWORD: ${DEPLAO_WEB_PASSWORD:?Set DEPLAO_WEB_PASSWORD (at least 12 characters)}
       DEPLAO_WEB_PORT: 27800
       DEPLAO_WEB_HOST: 0.0.0.0
       DEPLAO_WEB_SECURE: 0
       DEPLAO_ALLOW_PRIVATE_URLS: 1
+    ports:
+      - "127.0.0.1:27800:27800"   # chỉ loopback; vào UI bằng SSH tunnel
     volumes:
       # QUAN TRỌNG: Tên thư mục trên Linux phân biệt hoa/thường — bắt buộc là /root/.config/Deplao
       - deplao_data:/root/.config/Deplao
@@ -65,7 +67,9 @@ volumes:
 
 > **Lưu ý sống còn:**
 > 1. `package.json` đặt `"name": "Deplao"` nên Electron lưu SQLite (`deplao-tool.db`) tại `/root/.config/Deplao` (**D viết hoa**). Nếu mount nhầm `/root/.config/deplao` thì mọi phiên đăng nhập và API key sẽ bị mất mỗi khi recreate container.
-> 2. Không cần mở port `27800` ra ngoài Internet nếu chỉ dùng nội bộ giữa `api` và `deplao`.
+> 2. **Không** mở port `27800` ra Internet: với `DEPLAO_WEB_SECURE=0`, mật khẩu web (cũng là mật khẩu xin key) đi qua HTTP thường,
+>    và key nào cũng thấy mọi nick. Backend gọi `http://deplao:27800` trong mạng Docker; người vận hành dùng SSH tunnel.
+> 3. `DEPLAO_WEB_PASSWORD` bắt buộc, ≥ 12 ký tự. Không có giá trị mặc định.
 
 ---
 
@@ -106,18 +110,22 @@ Khi Deplao POST tới webhook:
 
 ### 5.1 Mô hình
 
-- Porter giữ **một key engine** ("Tất cả tài khoản") cho mọi đơn vị / tòa. Ban quản lý không thấy Deplao.
-- Cách ly nick giữa các tòa làm ở **Porter** (bảng nick ↔ tòa). Deplao giúp chiều tin vào: mỗi tòa một webhook có `account_ids` = nick chính của tòa.
+- Porter **tự xin một key cho mỗi tòa** bằng mật khẩu web (`DEPLAO_WEB_PASSWORD` của Porter trùng mật khẩu web của Deplao).
+  Ban quản lý không thấy Deplao, không ai nhập key tay.
+- Key nào cũng thấy **mọi** nick, nên cách ly nick giữa các tòa làm ở **Porter** (bảng nick ↔ tòa, client bọc `BoundDeplao`).
+  Deplao giúp chiều tin vào: mỗi tòa một webhook có `account_ids` = nick chính của tòa.
 
-### 5.2 Tạo key engine (một lần)
+### 5.2 Key của tòa (Porter tự xin)
 
-Một trong hai cách:
-
-- `curl -X POST http://<deplao>:27800/api/browser/provision-key -H "X-Deplao-Admin-Password: <mật khẩu web>" -H "Content-Type: application/json" -d '{"tenantSlug":"porter"}'`
-- hoặc UI Deplao → API → Tạo key, phạm vi **Tất cả tài khoản**.
-
-Scope bắt buộc (8): `accounts:read, accounts:manage, chat:read, chat:send, contacts:read, media:read, media:write, webhooks:manage`.
-Key này đặt vào `.env` của Porter là `DEPLAO_ENGINE_KEY` (spec 015). Lộ key = lộ mọi nick → thu hồi và tạo lại.
+- Porter gọi `POST /api/browser/provision-key` (header `X-Deplao-Admin-Password`), nhận key 8 scope:
+  `accounts:read, accounts:manage, chat:read, chat:send, contacts:read, media:read, media:write, webhooks:manage`.
+- Mỗi lần gọi tạo một key mới. Porter lưu key mã hoá trong dòng kết nối của tòa và giữ nó, kể cả khi tòa không còn nick.
+- Key bị thu hồi hoặc Deplao mất dữ liệu (`401` / `403`): lần khởi động sau, Porter tự xin key mới cho tòa đó.
+- Không còn cách đặt một key chung cho mọi tòa (`DEPLAO_ENGINE_KEY` đã bỏ ở P-123 spec 025).
+- Lộ mật khẩu web hoặc lộ một key = lộ mọi nick. Cách xử lý:
+  1. đổi mật khẩu (cùng một dòng trong `.env` của P-123);
+  2. thu hồi các key trong UI Deplao → API → API key;
+  3. chạy lại Deplao rồi Porter.
 
 ### 5.3 API Porter gọi
 
@@ -140,11 +148,12 @@ Phiên nằm trong RAM, xoá sau 15 phút không có sự kiện; khởi động
 
 - Không mở cổng 27800 ra Internet khi `DEPLAO_WEB_SECURE=0`: mật khẩu web (cũng là mật khẩu tạo key) đi qua HTTP thường.
 - `DEPLAO_ALLOW_PRIVATE_URLS=1` tắt chặn webhook trỏ vào địa chỉ nội bộ cho **mọi** key — chỉ bật khi Porter gọi qua mạng Docker nội bộ.
-- `DELETE /accounts/{id}` xoá được nick bất kỳ với key "mọi nick": chỉ Porter giữ key này.
+- `DELETE /accounts/{id}` xoá được nick bất kỳ, vì key nào cũng thấy mọi nick. Chỉ Porter giữ key, và chỉ gọi khi tòa cuối cùng gỡ nick.
 
 ### 5.6 Chạy trong compose của Porter trên VPS
 
 - Service `deplao` trong `docker-compose.production.yml` của P-123 (profile `deplao`, `pull_policy: never`). Chỉ mở `127.0.0.1:27800`.
+  `DEPLAO_WEB_PASSWORD` lấy từ `.env` production của P-123, dùng chung với backend.
   Porter release (`scripts/deploy_release.sh`) không gọi tới service này. Chỉ `scripts/deploy_deplao.sh` (workflow
   "Deploy Deplao engine") mới thay container.
 - Porter gọi `http://deplao:27800/api/v1`. Webhook của Porter: `http://backend:8000/integrations/deplao/events`. Cần

@@ -1933,6 +1933,39 @@ export function getBotPollState(accountId: string): BotIngress.BotPollState {
   return registeredAccounts.has(accountId) ? BotIngress.getPollState(accountId) : 'stopped';
 }
 
+export interface BotDiagnostics {
+  state: BotIngress.BotPollState;
+  /** null = Telegram could not be asked / the bot is not registered. */
+  webhookUrlSet: boolean | null;
+  pendingUpdates: number | null;
+  webhookLastError: string | null;
+}
+
+/** Receiving state + the bot's webhook (a webhook blocks getUpdates with a 409). Never logs or returns the token. */
+export async function getBotDiagnostics(accountId: string): Promise<BotDiagnostics> {
+  // Read the poll state only after getWebhookInfo: the poller can pause (409/401/404) while that request is in flight.
+  const empty = (): BotDiagnostics => ({ state: getBotPollState(accountId), webhookUrlSet: null, pendingUpdates: null, webhookLastError: null });
+  const account = registeredAccounts.get(accountId);
+  if (!account) return empty();
+  try {
+    const res = await axios.get(`${TELEGRAM_API}/bot${account.botToken}/getWebhookInfo`, { timeout: 10_000 });
+    // Bot stopped / re-registered while waiting: the webhook info belongs to the old registration, drop it.
+    if (registeredAccounts.get(accountId) !== account) return empty();
+    const info = res.data?.result;
+    if (res.data?.ok !== true || !info) return empty();
+    return {
+      state: getBotPollState(accountId),
+      webhookUrlSet: Boolean(info.url),
+      pendingUpdates: Number.isFinite(info.pending_update_count) ? Number(info.pending_update_count) : null,
+      webhookLastError: info.last_error_message ? String(info.last_error_message).slice(0, 200) : null,
+    };
+  } catch (err: any) {
+    // err.message / err.config contain the URL (and so the token): log only the status or code
+    Logger.warn(`[TelegramBotChannel] getWebhookInfo failed for ${accountId}: ${err?.response?.status ?? err?.code ?? 'unknown'}`);
+    return empty();
+  }
+}
+
 /**
  * Attempt to reconnect a bot if it's registered but not polling.
  * Returns true if reconnection was attempted.

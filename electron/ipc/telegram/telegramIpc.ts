@@ -8,6 +8,7 @@
  * - telegram:sendMessage    - Send a message
  * - telegram:sendPhoto      - Send a photo
  * - telegram:getActiveBots  - Get the list of active bots
+ * - telegram:botStatus      - Receiving state + webhook info of one bot
  */
 
 import { ipcMain } from 'electron';
@@ -95,6 +96,16 @@ export function registerTelegramIpc(): void {
       return await TelegramBotChannel.sendPhoto(params.accountId, params.chatId, params.photoPath, params.caption);
     } catch (err: any) {
       Logger.error(`[telegram:sendPhoto] ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  // ── Receiving state + webhook of one bot ────────────────────────────────
+  ipcMain.handle('telegram:botStatus', async (_event, accountId: string) => {
+    try {
+      const d = await TelegramBotChannel.getBotDiagnostics(accountId);
+      return { success: true, ...d };
+    } catch (err: any) {
       return { success: false, error: err.message };
     }
   });

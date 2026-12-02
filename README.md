@@ -26,8 +26,8 @@ trong profile web DEPLAO_CHANNELS_ONLY=1.
 
 ## Cài đặt, cấu hình và chạy
 
-Local và VPS dùng cùng một quy trình. Khác biệt của VPS chỉ nằm ở môi trường
-Electron headless, systemd và proxy/domain.
+Mục này chạy Deplao trên máy bằng `npm`. Trên VPS của P-123, Deplao chạy bằng ảnh Docker headless trong compose của
+P-123 (mục "Dùng với P-123").
 
 Yêu cầu Node.js 22.12+, npm và môi trường chạy được Electron.
 
@@ -63,63 +63,87 @@ Mở các địa chỉ:
 
 Dùng 127.0.0.1 thay cho localhost vì gateway kiểm tra Host. Cấu hình tự đọc từ
 .env; biến đã có trong shell được ưu tiên. Linux không có display cần Xvfb.
-Facebook E2EE cần npm run build:bridge-e2ee.
+Facebook (đăng nhập email / mật khẩu và chat 1:1 mã hoá) cần hai bridge Go: chạy `git submodule update --init
+src/bridge-e2ee/meta` rồi `npm run build:bridge-e2ee`. Ảnh Docker headless tự build hai bridge này (xem dưới).
 
-## Kiểm tra với P-123
+## Dùng với P-123 (Porter)
 
-P-123 tự quản kết nối: API key và secret webhook lưu mã hoá trong DB của P-123,
-P-123 tự tạo webhook của nó. Không chép key vào .env, không tạo webhook tay.
+Từ bản v2, P-123 tự lo mọi thứ phía Deplao. Đội vận hành **không** tạo key, không tạo webhook, không đăng nhập nick cho ban
+quản lý.
 
-1. Tạo API key (thẻ API → API key → Tạo API key):
-   - Quyền: accounts:read, chat:read, chat:send, contacts:read, webhooks:manage.
-   - Tài khoản được dùng: Tất cả tài khoản. Deplao này chỉ chứa nick của P-123,
-     nick đăng nhập sau tự dùng được.
-2. .env của P-123 chỉ cần:
+- **Key**: backend P-123 có `DEPLAO_WEB_PASSWORD` (cùng mật khẩu web của Deplao) và tự xin một key cho từng tòa qua
+  `/api/browser/provision-key`. Đây là cách duy nhất (P-123 spec 025 đã bỏ key chung `DEPLAO_ENGINE_KEY`).
+- **Webhook**: P-123 tạo một webhook cho mỗi tòa, chỉ lọc nick của tòa đó. Không tạo webhook tay trỏ vào P-123.
+- **Nick**: ban quản lý tự thêm trên trang BQL của P-123 → Kênh kết nối:
+  - Zalo: quét mã QR (`POST /accounts/zalo/qr`);
+  - Telegram: dán token BotFather (`POST /accounts/telegram/bot`);
+  - Messenger: đăng nhập Facebook từng bước (`POST /accounts/facebook/wizard`, rồi `…/:sessionId/submit|wait|back|cancel`).
+    Bước reCAPTCHA không làm được qua API: route huỷ phiên và trả `FB_RECAPTCHA_REQUIRED`.
+- **Gỡ nick**: P-123 gọi `DELETE /accounts/:id` khi tòa cuối cùng gỡ nick.
+- Cách ly giữa các tòa nằm ở P-123 (mỗi key Deplao vẫn thấy mọi nick). Vì vậy Deplao không được có địa chỉ công khai.
 
-       DEPLAO_BASE_URL=http://127.0.0.1:27800/api/v1
-       INTERNAL_API_TOKEN=chuoi-ngau-nhien
+Tài liệu phía P-123: `docs/deploy_deplao_v2_vps.md` (deploy), `docs/channel_tenant_accounts.md` (nick theo tòa),
+`docs/channel_messenger_deplao.md` (Messenger).
 
-3. Gửi key cho P-123 (PUT /internal/deplao/connection, header X-Internal-Token,
-   body api_key + webhook_url). P-123 kiểm key, tạo webhook tên Porter
-   (message.received, group.event, group.updated, mọi nick) và dùng ngay.
-
-Hướng dẫn từng bước và lệnh mẫu: docs/setup_deplao_t123.md của repo P-123.
-
-Webhook URL phải là địa chỉ Deplao truy cập được. Nếu P-123 chạy trong Docker,
-WSL hoặc máy khác, localhost không tự chia sẻ; Deplao chặn URL nội bộ trừ khi
-bật api_allow_private_urls.
+Webhook URL phải là địa chỉ Deplao gọi tới được. Nếu P-123 chạy trong Docker, WSL hoặc máy khác thì `localhost` không dùng
+được; Deplao chặn URL nội bộ trừ khi bật `DEPLAO_ALLOW_PRIVATE_URLS=1` (ảnh headless bật sẵn).
 
 ## Bổ sung khi chạy trên VPS
 
-Clone repo tại /opt/deplao-builder-t123. VPS cần thêm Xvfb, git và user riêng,
-ví dụ deplao. Sau các bước cài đặt chung ở trên, đổi .env sang production:
+Trên VPS của P-123, Deplao là service `deplao` trong `docker-compose.production.yml` của P-123
+(container `sc19-p123-deplao-1`, profile `deplao`).
 
-    NODE_ENV=production
-    DEPLAO_WEB=1
-    DEPLAO_CHANNELS_ONLY=1
-    DEPLAO_WEB_PASSWORD=mat-khau-production-rieng
-    DEPLAO_WEB_PORT=27800
-    DEPLAO_WEB_ORIGIN=https://channels.example.com
-    DEPLAO_WEB_SECURE=1
+- Deplao không có địa chỉ công khai. Chỉ backend Porter gọi được, qua mạng nội bộ của compose:
+  Porter gọi `http://deplao:27800/api/v1`, Deplao gửi webhook tới `http://backend:8000/integrations/deplao/events`.
+- Deploy Porter không khởi động lại Deplao.
 
-Chạy thủ công trên Linux:
+Các thư mục trên VPS:
 
-    xvfb-run -a npm run start:web
+- mã nguồn, dùng để build image: `/opt/deplao-builder-t123`;
+- dữ liệu nick: `/opt/deplao-data` (bind vào `/root/.config/Deplao`);
+- mật khẩu web: `/home/bachngo3/.config/p123/deplao.env` (`DEPLAO_WEB_PASSWORD`, tối thiểu 12 ký tự). Các biến host, port, secure
+  do compose đặt.
 
-Để tự khởi động sau reboot, dùng deploy/deplao-web.service. Ứng dụng chỉ mở
-HTTP tại 127.0.0.1:27800. Proxy hoặc tunnel của bạn trỏ domain HTTPS vào port
-này; Nginx không phải yêu cầu. Proxy cần giữ SSE và hỗ trợ upload tối đa 64 MB.
+Ảnh `docker/headless.Dockerfile`:
+
+- có tầng Go (`golang:1.26-bookworm`) build `fbchat-login-bridge` và `fbchat-bridge-e2ee` vào `/opt/fbchat`. Thiếu hai bridge thì
+  không đăng nhập Facebook bằng mật khẩu được, và chat Messenger 1:1 không nhận / không gửi được;
+- cần submodule `src/bridge-e2ee/meta` (`deploy/deploy-vps.sh` tự chạy `git submodule update --init`) và mạng ra GitHub để tải
+  Go module lúc build. Build lâu hơn bản không có bridge;
+- có `ca-certificates`; thiếu thì bridge báo `x509: certificate signed by unknown authority`.
+
+Nâng cấp gồm 2 bước:
+
+- merge `main` → workflow chỉ build image `deplao-engine:<sha>` (in ra ở cuối log);
+- sau đó vào P-123 → Actions → **Deploy Deplao engine** → nhập `image=deplao-engine:<sha>`. Image lỗi thì tự quay về image trước.
+
+Quay về một bản cũ:
+
+- chạy workflow P-123 với tag cũ;
+- nếu image đã bị dọn: `deploy/rollback-vps.sh /opt/deplao-builder-t123/.deploy-backups/<thời điểm>.commit` để build lại, rồi
+  chạy workflow.
+
+Vào giao diện (xem nick, webhook, delivery):
+
+    ssh -L 27800:127.0.0.1:27800 <user>@<vps>
+    # rồi mở http://127.0.0.1:27800. Cổng local PHẢI là 27800 vì Deplao kiểm header Host
+
+Chuyển một lần từ systemd: theo P-123 `docs/deploy_deplao_v2_vps.md` (bản 4, cửa sổ W1–W6):
+`sudo systemctl stop deplao-web` → `sudo deploy/migrate-from-systemd.sh` → `DEPLAO_WEB_PASSWORD` vào `.env` của P-123 →
+workflow Deploy Deplao engine → deploy P-123 → `deplao_adopt` gắn nick đang chạy vào tòa.
+
+Chạy Deplao ngoài P-123 (cho dự án khác): dùng `docker-compose.headless.yml` như `HEADLESS_ENGINE_GUIDE.md` §3. Mẫu đó chỉ mở
+cổng ở `127.0.0.1` và bắt buộc đặt `DEPLAO_WEB_PASSWORD`. VPS của P-123 dùng compose của P-123, không dùng mẫu này.
 
 ## Quy trình operator
 
-1. Mở domain và đăng nhập bằng mật khẩu web.
-2. Thêm account và hoàn tất bước xác thực.
-3. Bật API, tạo key cho P-123 như mục "Kiểm tra với P-123" và gửi key cho P-123.
-4. Theo dõi webhook Porter và delivery trong giao diện.
-5. Đổi quyền hoặc tài khoản của key: bấm Sửa ở key, key giữ nguyên nên P-123
-   không phải đổi gì. Sửa webhook (tên, URL, sự kiện, tài khoản): bấm Sửa ở
-   webhook, secret giữ nguyên. Webhook Porter do P-123 quản, P-123 tự đặt lại
-   sự kiện khi khởi động.
+Với P-123, giao diện Deplao chỉ dùng để xem và cứu hộ:
+
+1. Mở qua SSH tunnel, đăng nhập bằng mật khẩu web.
+2. Xem nick, webhook của từng tòa, delivery và nhật ký.
+3. Nick mất kết nối: ban quản lý thêm lại trên trang BQL (cùng tài khoản thì id nick không đổi). Chỉ khi cần cứu hộ mới đăng nhập
+   nick trong giao diện Deplao rồi gắn vào tòa bằng `deplao_adopt` của P-123.
+4. Không sửa, không xoá webhook của P-123: P-123 tự đặt lại khi khởi động.
 
 Cookie web chỉ dùng cho operator. P-123 luôn dùng Authorization Bearer API key.
 
@@ -146,8 +170,9 @@ lệnh; FAILED có thể retry; UNKNOWN cần đối chiếu trước khi gửi 
 CI chạy khi mở PR hoặc push main: cài dependency, rebuild native module, test,
 kiểm tra TypeScript và build web/Electron.
 
-CD chạy khi push main hoặc thủ công: SSH vào VPS, lấy đúng commit đã kiểm tra,
-build, giữ nguyên .env/profile/SQLite/media, restart deplao-web và health-check.
+CD chạy khi push `main` hoặc khi chạy tay. Workflow test trên runner GitHub, rồi SSH vào VPS chạy `deploy/deploy-vps.sh`: lấy đúng
+commit và `docker build` image `deplao-engine:<sha>`. **Workflow không chạy container.** Kích hoạt image bằng workflow
+"Deploy Deplao engine" của P-123. User SSH cần quyền `docker`.
 
 Tạo GitHub Environment production với:
 
@@ -170,7 +195,7 @@ Web 403: kiểm tra Host proxy và DEPLAO_WEB_ORIGIN.
 API 401/403: kiểm tra key, scope và account.
 Delivery PENDING lâu: kiểm tra account online và service.
 Webhook lỗi: kiểm tra URL, secret và log P-123.
-Service không lên: xem journalctl, Xvfb và native module.
+Container không lên: `docker logs sc19-p123-deplao-1` (VPS của P-123). Chạy `npm` trên máy: xem log, Xvfb và native module.
 
-Backup profile/workspace của user deplao khi bảo trì; dữ liệu gồm phiên đăng nhập,
+Sao lưu thư mục dữ liệu (`/opt/deplao-data` trên VPS của P-123) khi bảo trì; dữ liệu gồm phiên đăng nhập,
 SQLite và media.

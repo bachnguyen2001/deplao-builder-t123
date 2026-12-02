@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-electron
+# tsc incremental state: a host copy makes tsc skip emitting unchanged files
+tmp
+release
+build
+.git
+*.log
+*.db
+*.sqlite
+*.stackdump
+.env
+.env.*
+!.env.example
+.deploy-backups
+deploy/tests/tmp

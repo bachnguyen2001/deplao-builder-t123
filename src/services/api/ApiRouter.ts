@@ -400,6 +400,7 @@ export class ApiRouter {
             raw,
             ...(binary ? { binary } : {}),
             ipc: (channel: string, ...args: any[]) => invoker.invoke(channel, args, principal, { requestId }),
+            ipcLong: (channel: string, timeoutMs: number, ...args: any[]) => invoker.invoke(channel, args, principal, { requestId, timeoutMs }),
             call: async (channel: string, payload?: any, opts?: IpcCallOptions) => {
                 const res = await invoker.invoke(channel, payload === undefined ? [] : [payload], principal, { requestId, timeoutMs: opts?.timeoutMs });
                 return unwrapIpcResult(res, opts);

@@ -101,7 +101,8 @@ class ZaloLoginHelper {
         ZaloLoginHelper.activeQRAbortFns.set(tempId, () => { abortFn?.(); });
 
         const onQrEvent = (res: any) => {
-            console.log(`[ZaloLoginHelper] loginQR event type: ${res.type}`, JSON.stringify((res as any).data || {}).substring(0, 100));
+            // Only field names: data carries the QR token and, on success, the Zalo session cookies.
+            console.log(`[ZaloLoginHelper] loginQR event type: ${res.type}`, Object.keys((res as any).data || {}).join(','));
 
             if (res.type === LoginQRCallbackEventType.QRCodeGenerated) {
                 // Keep the abort function from actions
@@ -223,7 +224,10 @@ class ZaloLoginHelper {
         }
 
         // 5. Broadcast success AFTER saving + connecting + fetching the phone
-        EventBroadcaster.broadcastQRUpdate(tempId, '', 'success');
+        EventBroadcaster.broadcastQRUpdate(tempId, '', 'success', undefined, {
+            zaloId,
+            displayName: account.displayName || '',
+        });
         Logger.log(`[ZaloLoginHelper] QR Login success: ${zaloId}`);
 
         // 6. Callback after a successful QR login

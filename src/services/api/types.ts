@@ -195,6 +195,8 @@ export interface ApiContext {
     ip: string;
     /** Call a shared IPC handler (goes through the queue + timeout + ERP identity). Returns the result as is. */
     ipc: (channel: string, ...args: any[]) => Promise<any>;
+    /** Like ipc() (raw result) with a longer timeout, for handlers that wait on a slow step (Facebook login wizard). */
+    ipcLong?: (channel: string, timeoutMs: number, ...args: any[]) => Promise<any>;
     /** Like ipc() but throws an ApiError when the handler returns `{ success:false }`. */
     call: (channel: string, payload?: any, opts?: IpcCallOptions) => Promise<any>;
     /** Check account permission + get info (channel, online). Throws 403/404. */

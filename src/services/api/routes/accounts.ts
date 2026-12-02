@@ -170,6 +170,12 @@ export function accountRoutes(): RouteDef[] {
                         health = await ctx.call('fb:checkHealth', { accountId: acc.id });
                     } else if (acc.channel === CHANNELS.TELEGRAM_USER) {
                         health = await ctx.ipc('telegramUser:isConnected', acc.id);
+                    } else if (acc.channel === CHANNELS.TELEGRAM_BOT) {
+                        const d = await ctx.ipc('telegram:botStatus', acc.id);
+                        health = d?.success ? {
+                            poll_state: d.state, webhook_url_set: d.webhookUrlSet,
+                            pending_update_count: d.pendingUpdates, webhook_last_error: d.webhookLastError,
+                        } : { error: d?.error || 'telegram:botStatus failed' };
                     }
                 } catch (err: any) {
                     health = { error: err?.message || String(err) };
@@ -185,7 +191,7 @@ export function accountRoutes(): RouteDef[] {
         route({
             method: 'POST', path: '/accounts/:accountId/connect', scope: 'accounts:manage', tags: ['Tài khoản'], operationId: 'connectAccount',
             summary: tr('Kết nối lại tài khoản bằng phiên đã lưu'),
-            description: tr('Dùng phiên đăng nhập đã lưu trên máy (không nhận cookie từ client). Zalo: login:connect; Facebook: fb:connect; Telegram: telegramUser:startListener.'),
+            description: tr('Dùng phiên đăng nhập đã lưu trên máy (không nhận cookie từ client). Zalo: login:connect; Facebook: fb:connect; Telegram: telegramUser:startListener. Telegram bot: chạy lại vòng nhận tin bằng token đã lưu (sau lỗi 409 khi nơi khác đã tắt).'),
             params: accountParams,
             handler: async ctx => {
                 const acc = await ctx.account(ctx.params.accountId);
@@ -195,6 +201,18 @@ export function accountRoutes(): RouteDef[] {
                 }
                 const raw = await rawAccount(ctx, acc.id);
                 if (!raw) throw new ApiError(404, 'NOT_FOUND', tr('Không tìm thấy phiên đăng nhập đã lưu'));
+                if (acc.channel === CHANNELS.TELEGRAM_BOT) {
+                    const token = String(raw.cookies || '').trim();
+                    if (!token) throw new ApiError(409, 'CONFLICT', tr('Không còn token của bot, thêm lại bot bằng token'));
+                    const start = await ctx.ipc('telegram:startBot', {
+                        accountId: acc.id, botToken: token,
+                        botUsername: String(raw.username || ''), botFirstName: String(raw.full_name || acc.display_name || ''),
+                    });
+                    const state = start?.success === true ? 'polling' : start?.state === 'conflict' ? 'conflict' : null;
+                    if (!state) throw new ApiError(502, 'TELEGRAM_BOT_START_FAILED', start?.error || tr('Không thể khởi động Bot'));
+                    refreshAccounts();
+                    return { connected: state === 'polling', state };
+                }
                 if (acc.channel === CHANNELS.TELEGRAM_USER) {
                     if (!raw.cookies) throw new ApiError(409, 'CONFLICT', tr('Phiên Telegram không còn, cần đăng nhập lại trên app'));
                     await ctx.call('telegramUser:startListener', { accountId: acc.id, phoneNumber: '', stringSession: raw.cookies }, { timeoutMs: 120_000 });

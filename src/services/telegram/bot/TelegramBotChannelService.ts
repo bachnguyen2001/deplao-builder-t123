@@ -1949,6 +1949,8 @@ export async function getBotDiagnostics(accountId: string): Promise<BotDiagnosti
   if (!account) return empty();
   try {
     const res = await axios.get(`${TELEGRAM_API}/bot${account.botToken}/getWebhookInfo`, { timeout: 10_000 });
+    // Bot stopped / re-registered while waiting: the webhook info belongs to the old registration, drop it.
+    if (registeredAccounts.get(accountId) !== account) return empty();
     const info = res.data?.result;
     if (res.data?.ok !== true || !info) return empty();
     return {
